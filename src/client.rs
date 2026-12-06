@@ -2,7 +2,7 @@
 //! request over one connection.
 //!
 //! The endpoint carries the account — `https://account.blob.core.windows.net`
-//! in the cloud, `http://127.0.0.1:10000` for Azurite or a test — and the
+//! at Azure, `http://127.0.0.1:10000` for Azurite or a test — and the
 //! path names the container and the blob under it.
 //!
 //! A receive gets and deletes a blob only as it was listed: Get Blob and
