@@ -416,20 +416,17 @@ mod tests {
 
     #[test]
     fn azure_blob_declares_its_settings_and_reads_through_them() {
-        use xcore::settings::Given;
-        assert_eq!(
-            AzureBlobTransport::SETTINGS.problems(),
-            Vec::<String>::new()
-        );
-        let text = |name: &str, value: &str| (name.to_string(), Given::Text(value.to_string()));
+        use xcore::settings::given;
+        AzureBlobTransport::SETTINGS.assert_sound();
         let endpoint = "https://acct.blob.core.windows.net";
-        let given = [
-            text("account", "acct"),
-            text("container", "orders"),
-            text("prefix", "in/"),
-            text("timeout", "5s"),
+        let receiving = [
+            given("account", "acct"),
+            given("container", "orders"),
+            given("prefix", "in/"),
+            given("timeout", "5s"),
         ];
-        let received = AzureBlobTransport::open(endpoint, Applies::Receive, &given).expect("built");
+        let received =
+            AzureBlobTransport::open(endpoint, Applies::Receive, &receiving).expect("built");
         assert_eq!(received.endpoint, endpoint);
         assert_eq!(
             (received.account.as_str(), received.container.as_str()),
@@ -441,14 +438,15 @@ mod tests {
             received.presenting.is_none(),
             "the key is the Location's secret"
         );
-        let Err(refused) = AzureBlobTransport::open(endpoint, Applies::Send, &given[..1]) else {
+        let Err(refused) = AzureBlobTransport::open(endpoint, Applies::Send, &receiving[..1])
+        else {
             panic!("the container is required");
         };
         assert!(refused.message.contains("\"container\""), "{refused}");
         let named = [
-            text("account", "acct"),
-            text("container", "orders"),
-            text("name", "n"),
+            given("account", "acct"),
+            given("container", "orders"),
+            given("name", "n"),
         ];
         let Err(refused) = AzureBlobTransport::open(endpoint, Applies::Receive, &named) else {
             panic!("a Receive Location names nothing it writes");
@@ -464,14 +462,13 @@ mod tests {
     #[test]
     fn each_message_is_put_under_its_own_name_in_the_prefix() {
         use transport::file_name::received_as;
-        use xcore::settings::Given;
+        use xcore::settings::given;
         let (listener, address) = socket::bind_tcp("127.0.0.1:0").expect("bind");
-        let text = |name: &str, value: &str| (name.to_string(), Given::Text(value.to_string()));
         let given = [
-            text("account", "acct"),
-            text("container", "orders"),
-            text("prefix", "out/"),
-            text("name", "order-{message}.edi"),
+            given("account", "acct"),
+            given("container", "orders"),
+            given("prefix", "out/"),
+            given("name", "order-{message}.edi"),
         ];
         let location = format!("azure-blob://http://{address}");
         let near = AzureBlobTransport::open(&location, Applies::Send, &given)
@@ -745,7 +742,7 @@ mod tests {
 
     #[test]
     fn a_location_presents_the_account_key_its_secret_holds() {
-        use xcore::settings::Given;
+        use xcore::settings::given;
         let drawn = Kept::drawn();
         let (listener, address) = socket::bind_tcp("127.0.0.1:0").expect("bind");
         let far_end = serve(
@@ -753,8 +750,7 @@ mod tests {
             listener,
             1,
         );
-        let text = |name: &str, value: &str| (name.to_string(), Given::Text(value.to_string()));
-        let given = [text("account", "acct"), text("container", "orders")];
+        let given = [given("account", "acct"), given("container", "orders")];
         let endpoint = format!("http://{address}");
         let kept = Arc::new(Kept::default());
         let near = AzureBlobTransport::open(&endpoint, Applies::Send, &given)
