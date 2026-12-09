@@ -350,10 +350,9 @@ pub fn origin(container: &str, blob: &str) -> String {
 mod tests {
     use super::*;
     use azure::signing::SHARED_KEY;
+    use http::fixture::serving;
     use std::assert_matches;
     use std::io::Read as _;
-    use std::net::TcpListener;
-    use std::thread::JoinHandle;
     use transport::Taken;
     use transport::loopback::Loopback;
     use transport::secured::Kept;
@@ -448,7 +447,7 @@ mod tests {
         let near = AzureBlobTransport::open(&location, Applies::Send, &given)
             .expect("built")
             .timing_out_after(Duration::from_secs(2));
-        let far_end = serve(near.session(), listener, 3);
+        let far_end = serving(near.session(), listener, 3, Session::serve_one);
         let (own, message) = (AzureBlobTransport::own_target(&location), "0199f0a1-7c2e");
         for name in [Some("1.edi"), Some("2.edi"), None] {
             let context = received_as(name);
@@ -473,17 +472,6 @@ mod tests {
         assert_eq!(session.blobs().len(), 3, "none written over another");
     }
 
-    fn serve(
-        mut session: Session,
-        listener: TcpListener,
-        requests: usize,
-    ) -> JoinHandle<(Session, Vec<Event>)> {
-        std::thread::spawn(move || {
-            let events = Vec::from_fn(requests, |_| session.serve_one(&listener).expect("served"));
-            (session, events)
-        })
-    }
-
     #[test]
     fn a_blob_is_got_when_read_deleted_when_accepted_and_left_when_refused_or_failed() {
         let (listener, address) = socket::bind_tcp("127.0.0.1:0").expect("bind");
@@ -491,7 +479,7 @@ mod tests {
         // Three puts; a list, three claims, the one get read, its delete,
         // its claim's, the other two claims'; a list, a claim, a get, a
         // delete, its claim's; a list to see what is left.
-        let far_end = serve(near.session(), listener, 18);
+        let far_end = serving(near.session(), listener, 18, Session::serve_one);
         near.send("in/1.edi", b"UNA:+.? '").expect("a name alone");
         near.send("azure-blob://orders/in/2.edi", b"")
             .expect("a full target");
@@ -585,7 +573,7 @@ mod tests {
         // A put; the first's list and claim; the second's list, and its
         // read of the claim it finds as it starts; the first's get, delete
         // and its claim's; the second's list.
-        let far_end = serve(first.session(), listener, 9);
+        let far_end = serving(first.session(), listener, 9, Session::serve_one);
         first.send("in/1.edi", b"once").expect("put");
         let won = first.receive().expect("listed");
         assert!(second.receive().expect("listed").is_empty(), "held");
@@ -615,7 +603,7 @@ mod tests {
         let near = node(&format!("http://{address}"));
         // A put; a list, a claim, its delete; a list; a put again; a list,
         // a claim, a get, a delete, its claim's.
-        let far_end = serve(near.session(), listener, 11);
+        let far_end = serving(near.session(), listener, 11, Session::serve_one);
         near.send("in/1.edi", b"first").expect("put");
         let refused = near.receive().expect("received").remove(0);
         refused
@@ -641,7 +629,7 @@ mod tests {
         // A put; a list, a claim, the get read; a put again; the delete
         // refused, its claim's; a list, a claim, a get, a delete, its
         // claim's.
-        let far_end = serve(near.session(), listener, 12);
+        let far_end = serving(near.session(), listener, 12, Session::serve_one);
         near.send("in/1.edi", b"first").expect("put");
         let listed = near.receive().expect("listed").remove(0);
         let (_, mut body, told) = listed.into_parts();
@@ -669,7 +657,7 @@ mod tests {
         let near = node(&format!("http://{address}"));
         // A put; a list, a claim; a put again; the get refused, its
         // claim's delete; a list, a claim, a get, a delete, its claim's.
-        let far_end = serve(near.session(), listener, 11);
+        let far_end = serving(near.session(), listener, 11, Session::serve_one);
         near.send("in/1.edi", b"first").expect("put");
         let listed = near.receive().expect("listed").remove(0);
         near.send("in/1.edi", b"second").expect("written again");
@@ -690,10 +678,11 @@ mod tests {
     #[test]
     fn a_wrong_key_is_refused_with_azures_own_status_and_code() {
         let (listener, address) = socket::bind_tcp("127.0.0.1:0").expect("bind");
-        let far_end = serve(
+        let far_end = serving(
             node("http://x").admitting(admitting(KEY)).session(),
             listener,
             1,
+            Session::serve_one,
         );
         let failure = node(&format!("http://{address}"))
             .presenting(presenting("d3Jvbmc="))
@@ -717,10 +706,11 @@ mod tests {
         use xcore::settings::Given;
         let drawn = Kept::drawn();
         let (listener, address) = socket::bind_tcp("127.0.0.1:0").expect("bind");
-        let far_end = serve(
+        let far_end = serving(
             node("http://x").admitting(admitting(&drawn)).session(),
             listener,
             1,
+            Session::serve_one,
         );
         let text = |name: &str, value: &str| (name.to_string(), Given::Text(value.to_string()));
         let given = [text("account", "acct"), text("container", "orders")];

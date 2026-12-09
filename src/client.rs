@@ -297,11 +297,8 @@ mod tests {
         let (listener, address) = socket::bind_tcp("127.0.0.1:0").expect("bind");
         let (presenting, key) = presenting();
         let admit = http::fixture::admitting(SHARED_KEY[0], "acct", &key);
-        let far_end = std::thread::spawn(move || {
-            let mut session = Session::new(Some(admit)).timing_out_after(Duration::from_secs(2));
-            let events = Vec::from_fn(8, |_| session.serve_one(&listener).expect("served"));
-            (session, events)
-        });
+        let session = Session::new(Some(admit)).timing_out_after(Duration::from_secs(2));
+        let far_end = http::fixture::serving(session, listener, 8, Session::serve_one);
         let client = Client::new(&format!("http://{address}"), "acct", Some(presenting))
             .expect("endpoint")
             .timing_out_after(Duration::from_secs(2));
