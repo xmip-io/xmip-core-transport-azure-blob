@@ -24,6 +24,7 @@
 //! version (`azure::signing::dated`), then signed under no scope. Until
 //! 2026-12-04 the signer was `azure::shared_key`, both sides.
 
+use std::borrow::Cow;
 use std::time::Duration;
 
 use transport::error::{Result, protocol_error};
@@ -215,12 +216,13 @@ fn block_blob(container: &str, blob: &str) -> Request {
 }
 
 /// An `Etag` as `If-Match` carries it: quoted, as the service writes it in
-/// a header since version 2011-08-18, where a listing gave it bare.
-fn quoted(etag: &str) -> String {
+/// a header since version 2011-08-18, where a listing gave it bare. One
+/// already quoted is lent as it is.
+fn quoted(etag: &str) -> Cow<'_, str> {
     if etag.starts_with('"') {
-        etag.to_string()
+        Cow::Borrowed(etag)
     } else {
-        format!("\"{etag}\"")
+        Cow::Owned(format!("\"{etag}\""))
     }
 }
 

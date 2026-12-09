@@ -131,9 +131,10 @@ impl Session {
             .listed(container, &prefix)
             .map(|(blob, _, written)| (blob.to_string(), etag(written)))
             .collect();
-        let response = Response::new(200)
-            .header("Content-Type", "application/xml")
-            .body(xml::listing(container, &prefix, &listed).as_bytes());
+        let response = Response {
+            body: xml::listing(container, &prefix, &listed).into_bytes(),
+            ..Response::new(200).header("Content-Type", "application/xml")
+        };
         (
             Event::Listed {
                 container: container.to_string(),
@@ -228,10 +229,12 @@ fn etag(written: u64) -> String {
 fn refused(status: u16, code: &str, message: &str) -> (Event, Response) {
     (
         Event::Refused(code.to_string()),
-        Response::new(status)
-            .header("Content-Type", "application/xml")
-            .header("x-ms-error-code", code)
-            .body(xml::error(code, message).as_bytes()),
+        Response {
+            body: xml::error(code, message).into_bytes(),
+            ..Response::new(status)
+                .header("Content-Type", "application/xml")
+                .header("x-ms-error-code", code)
+        },
     )
 }
 
