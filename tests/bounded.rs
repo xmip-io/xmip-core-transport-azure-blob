@@ -7,6 +7,7 @@
 //! One test in a program of its own: the allocator's count is the whole
 //! process's, so nothing runs beside it.
 
+use std::assert_matches;
 use std::sync::Arc;
 
 use transport::loopback::LOOPBACK_TIMEOUT;
@@ -51,8 +52,9 @@ fn a_message_far_larger_than_a_chunk_is_put_as_it_is_read_in_bounded_memory() {
         ),
         ("PUT", "/orders/in/large.edi")
     );
-    assert!(
-        drained.request.header_value("authorization").is_some(),
+    assert_matches!(
+        drained.request.header_value("authorization"),
+        Some(_),
         "signed before its first byte"
     );
     assert_eq!(

@@ -27,7 +27,7 @@
 use std::time::Duration;
 
 use transport::error::{Result, protocol_error};
-use transport::listed::AsListed;
+use transport::listed::{AsListed, Buckets, Object};
 use transport::{Outgoing, Presenting};
 
 use codec::percent::encode;
@@ -37,6 +37,7 @@ use http::status;
 use net::Endpoint;
 use net::http::{Request, Response};
 
+#[derive(Debug)]
 pub struct Client {
     endpoint: Endpoint,
     signer: Signer,
@@ -86,7 +87,7 @@ impl Client {
     /// # Errors
     /// Where the endpoint refused, could not be reached, or did not answer
     /// with a listing naming each blob's `Etag`.
-    pub fn list(&self, container: &str, prefix: &str) -> Result<Vec<(String, String)>> {
+    pub fn list(&self, container: &str, prefix: &str) -> Result<Vec<Object>> {
         let request = Request::new("GET", format!("/{}", encode(container, false)))
             .query("restype", "container")
             .query("comp", "list")
@@ -106,23 +107,15 @@ impl Client {
         Ok(Some(judge(answer)?.body))
     }
 
-    /// The blob at `blob` in `container` as long as it bears `etag`, the
-    /// `Etag` its listing gave it: Get Blob with `If-Match`. One written
-    /// again or deleted since is [`AsListed::Changed`], and nothing is read.
+    /// Store `body` as the block blob at `blob` in `container`, over any
+    /// blob already there, written as it is read: Shared Key signs its
+    /// length, never its bytes, so nothing of it is held to sign it.
     ///
     /// # Errors
-    /// Where the endpoint refused or could not be reached.
-    pub fn get_as_listed(
-        &self,
-        container: &str,
-        blob: &str,
-        etag: &str,
-    ) -> Result<AsListed<Vec<u8>>> {
-        let request = Request::new("GET", path(container, blob)).header("If-Match", &quoted(etag));
-        Ok(match as_listed(self.exchange(request)?)? {
-            AsListed::Held(answer) => AsListed::Held(answer.body),
-            AsListed::Changed => AsListed::Changed,
-        })
+    /// Where the endpoint refused or could not be reached, or `body` could
+    /// not be read.
+    pub fn put(&self, container: &str, blob: &str, body: &dyn Body) -> Result<()> {
+        judge(self.exchange_from(block_blob(container, blob), body)?).map(|_| ())
     }
 
     /// Delete the blob at `blob` in `container` as long as it bears `etag`,
@@ -140,21 +133,7 @@ impl Client {
     ) -> Result<AsListed<()>> {
         let request =
             Request::new("DELETE", path(container, blob)).header("If-Match", &quoted(etag));
-        Ok(match as_listed(self.exchange(request)?)? {
-            AsListed::Held(_) => AsListed::Held(()),
-            AsListed::Changed => AsListed::Changed,
-        })
-    }
-
-    /// Store `body` as the block blob at `blob` in `container`, over any
-    /// blob already there, written as it is read: Shared Key signs its
-    /// length, never its bytes, so nothing of it is held to sign it.
-    ///
-    /// # Errors
-    /// Where the endpoint refused or could not be reached, or `body` could
-    /// not be read.
-    pub fn put(&self, container: &str, blob: &str, body: &dyn Body) -> Result<()> {
-        judge(self.exchange_from(block_blob(container, blob), body)?).map(|_| ())
+        Ok(as_listed(self.exchange(request)?)?.map(|_| ()))
     }
 
     /// Store `bytes` as the block blob at `blob` in `container` where no
@@ -191,6 +170,36 @@ impl Client {
         let signed = self.signer.sign("", dated, body.length())?;
         self.connections
             .exchange_from(&self.endpoint, self.timeout, Offer::Http11, &signed, body)
+    }
+}
+
+/// A receive's calls on a container, the container named in each: what the
+/// capability's `listed::Bucket` asks. The listing, the delete and the
+/// claim's put are [`Client::list`], [`Client::delete_as_listed`] and
+/// [`Client::put_new`], which the archive calls too.
+impl Buckets for Client {
+    fn list(&self, container: &str, prefix: &str) -> Result<Vec<Object>> {
+        Self::list(self, container, prefix)
+    }
+
+    /// The blob at `blob` in `container` as long as it bears `etag`, the
+    /// `Etag` its listing gave it: Get Blob with `If-Match`. One written
+    /// again or deleted since is [`AsListed::Changed`], and nothing is read.
+    fn get(&self, container: &str, blob: &str, etag: &str) -> Result<AsListed<Vec<u8>>> {
+        let request = Request::new("GET", path(container, blob)).header("If-Match", &quoted(etag));
+        Ok(as_listed(self.exchange(request)?)?.map(|answer| answer.body))
+    }
+
+    fn delete(&self, container: &str, blob: &str, etag: &str) -> Result<AsListed<()>> {
+        self.delete_as_listed(container, blob, etag)
+    }
+
+    fn create(&self, container: &str, blob: &str, bytes: &[u8]) -> Result<Option<String>> {
+        self.put_new(container, blob, bytes)
+    }
+
+    fn origin(&self, container: &str, blob: &str) -> String {
+        crate::origin(container, blob)
     }
 }
 
@@ -290,9 +299,7 @@ mod tests {
         let admit = http::fixture::admitting(SHARED_KEY[0], "acct", &key);
         let far_end = std::thread::spawn(move || {
             let mut session = Session::new(Some(admit)).timing_out_after(Duration::from_secs(2));
-            let events: Vec<Event> = (0..8)
-                .map(|_| session.serve_one(&listener).expect("served"))
-                .collect();
+            let events = Vec::from_fn(8, |_| session.serve_one(&listener).expect("served"));
             (session, events)
         });
         let client = Client::new(&format!("http://{address}"), "acct", Some(presenting))
@@ -310,10 +317,10 @@ mod tests {
             vec![("in/a b.edi".to_string(), "0x1".to_string())],
             "the first blob written"
         );
-        let got = client.get_as_listed("orders", "in/a b.edi", "0x1");
-        assert!(matches!(got, Ok(AsListed::Held(ref bytes)) if bytes == b"UNA"));
+        let got = Buckets::get(&client, "orders", "in/a b.edi", "0x1");
+        assert_matches!(got, Ok(AsListed::Held(ref bytes)) if bytes == b"UNA");
         let deleted = client.delete_as_listed("orders", "in/a b.edi", "0x1");
-        assert!(matches!(deleted, Ok(AsListed::Held(()))));
+        assert_matches!(deleted, Ok(AsListed::Held(())));
         assert_eq!(client.get("orders", "in/a b.edi").expect("none"), None);
         assert_eq!(
             client.get("orders", "out/c.edi").expect("one"),
@@ -334,25 +341,19 @@ mod tests {
     fn a_changed_blob_and_one_already_there_are_answers_and_any_other_refusal_fails() {
         let error =
             |status, code| Response::new(status).body(crate::xml::error(code, "").as_bytes());
-        assert!(matches!(
+        assert_matches!(
             as_listed(error(412, "ConditionNotMet")),
             Ok(AsListed::Changed)
-        ));
-        assert!(matches!(
-            as_listed(error(404, "BlobNotFound")),
-            Ok(AsListed::Changed)
-        ));
-        assert!(matches!(
-            as_listed(Response::new(202)),
-            Ok(AsListed::Held(_))
-        ));
+        );
+        assert_matches!(as_listed(error(404, "BlobNotFound")), Ok(AsListed::Changed));
+        assert_matches!(as_listed(Response::new(202)), Ok(AsListed::Held(_)));
         for (status, code) in [
             (404, "ContainerNotFound"),
             (412, "LeaseIdMissing"),
             (409, "BlobAlreadyExists"),
             (403, "AuthenticationFailed"),
         ] {
-            let failure = as_listed(error(status, code)).err().expect(code);
+            let failure = as_listed(error(status, code)).expect_err(code);
             assert!(
                 failure.message.contains(&format!("{status} {code}")),
                 "{failure}"
@@ -360,7 +361,7 @@ mod tests {
         }
         let stored = created(Response::new(201).header("ETag", "\"0x7\""));
         assert_eq!(stored.expect("stored").as_deref(), Some("\"0x7\""));
-        assert!(created(Response::new(201)).is_err(), "stored, ETag unsaid");
+        assert_matches!(created(Response::new(201)), Err(_), "stored, ETag unsaid");
         assert_eq!(
             created(error(409, "BlobAlreadyExists")).expect("there"),
             None
@@ -371,7 +372,7 @@ mod tests {
             (412, "LeaseIdMissing"),
             (404, "ContainerNotFound"),
         ] {
-            assert!(created(error(status, code)).is_err(), "{code}");
+            assert_matches!(created(error(status, code)), Err(_), "{code}");
         }
         assert!(
             !coded(
@@ -392,6 +393,6 @@ mod tests {
         let busy = Response::new(400).body(crate::xml::error("ServerBusy", "").as_bytes());
         assert!(judge(busy).expect_err("busy").retryable);
         assert!(!judge(Response::new(403)).expect_err("forbidden").retryable);
-        assert!(Client::new("orders.local", "acct", None).is_err());
+        assert_matches!(Client::new("orders.local", "acct", None), Err(_));
     }
 }
