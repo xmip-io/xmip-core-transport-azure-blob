@@ -27,9 +27,10 @@ http = { workspace = true, optional = true }
 # Percent-encoding (RFC 3986), written once for the estate, HTTP/1.1 on the
 # wire (`net::http`) and the URL an endpoint is (`net::Endpoint`).
 net = { workspace = true, optional = true }
-# What a Shared Key request carries (`azure::signing`): Shared Key itself,
-# which this crate carried until the owner's ruling of 2026-09-22 put what
-# Azure speaks in the Azure crate (ADR-0044), is its mechanism's module's,
+# What a Shared Key request carries, and what the far end asks before it
+# serves one (`azure::signing::refusing`): Shared Key itself, which this
+# crate carried until the owner's ruling of 2026-09-22 put what Azure
+# speaks in the Azure crate (ADR-0044), is its mechanism's module's,
 # reached through the presenting and admitting traits (ADR-0068).
 azure = { workspace = true, optional = true }
 

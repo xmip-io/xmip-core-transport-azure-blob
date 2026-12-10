@@ -8,7 +8,7 @@
 //! blob, the error with its code in the body and in `x-ms-error-code` —
 //! holding a get or a delete to the `If-Match` it carries and a put to its
 //! `If-None-Match: *`, as the service does. It checks no signature itself
-//! (`azure::signing::admitted`); until 2026-12-04 it verified one with
+//! (`azure::signing::refusing`); until 2026-12-04 it verified one with
 //! `azure::shared_key`. A Location that needs durability, leases or a
 //! second account talks to the service through [`crate::Client`].
 
@@ -100,10 +100,8 @@ impl Session {
     }
 
     fn answer(&mut self, request: &Request) -> (Event, Response) {
-        if let Some(admit) = &self.admit
-            && let Err(failure) = azure::signing::admitted(admit.as_ref(), request)
-        {
-            return refused(403, "AuthenticationFailed", &failure.message);
+        if let Some(why) = azure::signing::refusing(self.admit.as_deref(), request) {
+            return refused(403, "AuthenticationFailed", &why);
         }
         let path = decode(&request.path);
         let rest = path.trim_start_matches('/');
