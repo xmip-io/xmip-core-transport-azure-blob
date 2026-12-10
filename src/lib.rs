@@ -1,4 +1,13 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    warn(
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing,
+        reason = "reads bytes a Party sent: a length or offset that does not fit is refused, \
+                  never a panic; a test indexes what it checked, and its panic is its failure"
+    )
+)]
 
 //! Streams that arrive as blobs in an Azure container. One blob is one
 //! Stream, its name kept beside it.
@@ -22,6 +31,7 @@
 //! client.rs      Xmip's side: list, get and delete as listed, put, put new
 //! container.rs   the container as the capability's receive and claim reach it
 //! session.rs     the far end a test or the System Tests run on loopback
+//! loopback.rs    both ends of one exchange on this machine (ADR-0051)
 //! ```
 //!
 //! The endpoint, HTTP itself, the RFC 1123 date and the judgment of an
@@ -64,12 +74,12 @@ pub mod container;
 #[cfg(feature = "declaration")]
 pub mod declaration;
 #[cfg(feature = "default")]
+mod loopback;
+#[cfg(feature = "default")]
 pub mod session;
 #[cfg(feature = "default")]
 pub mod xml;
 
-#[cfg(feature = "default")]
-use std::net::TcpListener;
 #[cfg(feature = "default")]
 use std::sync::Arc;
 #[cfg(feature = "default")]
@@ -80,30 +90,19 @@ pub use client::Client;
 #[cfg(feature = "default")]
 use http::endpoint::Connections;
 #[cfg(feature = "default")]
-use net::{Endpoint, Target};
+use net::Target;
 #[cfg(feature = "default")]
 pub use session::{Event, Session};
 #[cfg(feature = "default")]
-use transport::error::{Result, protocol_error};
+use transport::admit::Admit;
 #[cfg(feature = "default")]
-use transport::loopback::{FarEnd, LOOPBACK_TIMEOUT, Loopback};
-#[cfg(feature = "default")]
-use transport::{ArrivalIdentity, NodeStart, claim::Claimant, file_name::Naming, listed::Claims};
+use transport::error::Result;
 #[cfg(feature = "default")]
 use transport::{Arrived, Configured, Directions, ResourceClaim, Transport};
 #[cfg(feature = "default")]
-use transport::{admit::Admit, listening::Listening, socket};
+use transport::{NodeStart, claim::Claimant, file_name::Naming, listed::Claims};
 #[cfg(feature = "default")]
 use xcore::settings::{Read, Settings};
-
-/// What the loopback pair agrees on: one account, one container, one blob
-/// put there.
-#[cfg(feature = "default")]
-const LOOPBACK_ACCOUNT: &str = "probe";
-#[cfg(feature = "default")]
-const LOOPBACK_CONTAINER: &str = "probe";
-#[cfg(feature = "default")]
-const LOOPBACK_BLOB: &str = "probe.bin";
 
 #[cfg(feature = "default")]
 #[derive(Clone)]
@@ -128,6 +127,25 @@ pub struct AzureBlobTransport {
     presenting: Option<transport::Presenting>,
     /// What the far end this transport stands admits each request through.
     admit: Option<Arc<dyn Admit>>,
+}
+
+/// What admits each request has nothing to show but that it is there.
+#[cfg(feature = "default")]
+impl std::fmt::Debug for AzureBlobTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AzureBlobTransport")
+            .field("endpoint", &self.endpoint)
+            .field("account", &self.account)
+            .field("container", &self.container)
+            .field("prefix", &self.prefix)
+            .field("naming", &self.naming)
+            .field("timeout", &self.timeout)
+            .field("connections", &self.connections)
+            .field("claims", &self.claims)
+            .field("presenting", &self.presenting)
+            .field("admitting", &self.admit.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 #[cfg(feature = "default")]
@@ -226,8 +244,8 @@ impl Transport for AzureBlobTransport {
     /// What [`transport::listed::Claims::listed`] wins under the prefix, each
     /// blob's claim a Put Blob with `If-None-Match: *`, its get and its
     /// delete with `If-Match` the `Etag` it was listed with
-    /// ([`Client::get_as_listed`], [`Client::delete_as_listed`]); a `GET`
-    /// body is read whole by `net::http`.
+    /// (`Client`'s `listed::Buckets`); a `GET` body is read whole by
+    /// `net::http`.
     fn receive_up_to(&self, most: usize) -> Result<Vec<Arrived>> {
         self.claims.listed(&self.container()?, most)
     }
@@ -287,7 +305,7 @@ impl Configured for AzureBlobTransport {
 
     /// The connections its clients share, an HTTP/2 one's frames in a span
     /// counted on `clock`, its node's (ADR-0068, amendment 2026-11-16).
-    fn timed_by(mut self, clock: &std::sync::Arc<dyn xcore::Clock>) -> Self {
+    fn timed_by(mut self, clock: &Arc<dyn xcore::Clock>) -> Self {
         self.connections = self.connections.timed_by(clock);
         self
     }
@@ -328,66 +346,17 @@ pub fn origin(container: &str, blob: &str) -> String {
     format!("azure-blob://{container}/{blob}")
 }
 
-#[cfg(feature = "default")]
-impl AzureBlobTransport {
-    /// Both ends on this machine: an ephemeral local port, one account, the
-    /// loopback timeout. The far end takes every request until it is handed
-    /// what admits one ([`Self::admitting`]), and the near end signs only
-    /// where it presents an identity.
-    #[must_use]
-    pub fn loopback() -> Self {
-        Self::new("http://127.0.0.1:0", LOOPBACK_ACCOUNT, LOOPBACK_CONTAINER)
-            .timing_out_after(LOOPBACK_TIMEOUT)
-    }
-}
-
-#[cfg(feature = "default")]
-impl Loopback for AzureBlobTransport {
-    fn arrival_identity(&self) -> ArrivalIdentity {
-        ArrivalIdentity::Unnamed(
-            "an object names no sender: the bucket it was taken from is in its origin",
-        )
-    }
-
-    /// A bound session waiting for its one store. The Blob service opens a
-    /// connection per call, so the session serves one request at a time
-    /// until one stored.
-    fn far_end(&self) -> Result<Box<dyn FarEnd>> {
-        let mut session = self.session();
-        Ok(Box::new(Listening::new(
-            move |listener: &TcpListener| loop {
-                match session.serve_one(listener)? {
-                    Event::Stored(arrived) => return Ok(arrived),
-                    Event::Refused(code) => {
-                        return Err(protocol_error(format!("the session refused: {code}")));
-                    }
-                    _ => {}
-                }
-            },
-            socket::bind_tcp(&Endpoint::parse(&self.endpoint)?.address())?,
-        )))
-    }
-
-    /// Put the payload as one block blob, from a fresh near end signing as
-    /// this transport does, at the endpoint on `address`.
-    fn send_to(&self, address: &str, payload: &[u8]) -> Result<()> {
-        let near = Self {
-            endpoint: format!("http://{address}"),
-            ..self.clone()
-        };
-        near.send(LOOPBACK_BLOB, payload)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use azure::signing::SHARED_KEY;
+    use http::fixture::serving;
     use std::assert_matches;
     use std::io::Read as _;
-    use std::thread::JoinHandle;
     use transport::Taken;
+    use transport::loopback::Loopback;
     use transport::secured::Kept;
+    use transport::socket;
     use xcore::settings::Applies;
 
     const KEY: &str = "c2VjcmV0";
@@ -434,8 +403,9 @@ mod tests {
         );
         assert_eq!(received.prefix, "in/");
         assert_eq!(received.timeout, Some(Duration::from_secs(5)));
-        assert!(
-            received.presenting.is_none(),
+        assert_matches!(
+            received.presenting,
+            None,
             "the key is the Location's secret"
         );
         let Err(refused) = AzureBlobTransport::open(endpoint, Applies::Send, &receiving[..1])
@@ -474,7 +444,7 @@ mod tests {
         let near = AzureBlobTransport::open(&location, Applies::Send, &given)
             .expect("built")
             .timing_out_after(Duration::from_secs(2));
-        let far_end = serve(near.session(), listener, 3);
+        let far_end = serving(near.session(), listener, 3, Session::serve_one);
         let (own, message) = (AzureBlobTransport::own_target(&location), "0199f0a1-7c2e");
         for name in [Some("1.edi"), Some("2.edi"), None] {
             let context = received_as(name);
@@ -499,19 +469,6 @@ mod tests {
         assert_eq!(session.blobs().len(), 3, "none written over another");
     }
 
-    fn serve(
-        mut session: Session,
-        listener: TcpListener,
-        requests: usize,
-    ) -> JoinHandle<(Session, Vec<Event>)> {
-        std::thread::spawn(move || {
-            let events = (0..requests)
-                .map(|_| session.serve_one(&listener).expect("served"))
-                .collect();
-            (session, events)
-        })
-    }
-
     #[test]
     fn a_blob_is_got_when_read_deleted_when_accepted_and_left_when_refused_or_failed() {
         let (listener, address) = socket::bind_tcp("127.0.0.1:0").expect("bind");
@@ -519,7 +476,7 @@ mod tests {
         // Three puts; a list, three claims, the one get read, its delete,
         // its claim's, the other two claims'; a list, a claim, a get, a
         // delete, its claim's; a list to see what is left.
-        let far_end = serve(near.session(), listener, 18);
+        let far_end = serving(near.session(), listener, 18, Session::serve_one);
         near.send("in/1.edi", b"UNA:+.? '").expect("a name alone");
         near.send("azure-blob://orders/in/2.edi", b"")
             .expect("a full target");
@@ -613,7 +570,7 @@ mod tests {
         // A put; the first's list and claim; the second's list, and its
         // read of the claim it finds as it starts; the first's get, delete
         // and its claim's; the second's list.
-        let far_end = serve(first.session(), listener, 9);
+        let far_end = serving(first.session(), listener, 9, Session::serve_one);
         first.send("in/1.edi", b"once").expect("put");
         let won = first.receive().expect("listed");
         assert!(second.receive().expect("listed").is_empty(), "held");
@@ -643,7 +600,7 @@ mod tests {
         let near = node(&format!("http://{address}"));
         // A put; a list, a claim, its delete; a list; a put again; a list,
         // a claim, a get, a delete, its claim's.
-        let far_end = serve(near.session(), listener, 11);
+        let far_end = serving(near.session(), listener, 11, Session::serve_one);
         near.send("in/1.edi", b"first").expect("put");
         let refused = near.receive().expect("received").remove(0);
         refused
@@ -669,7 +626,7 @@ mod tests {
         // A put; a list, a claim, the get read; a put again; the delete
         // refused, its claim's; a list, a claim, a get, a delete, its
         // claim's.
-        let far_end = serve(near.session(), listener, 12);
+        let far_end = serving(near.session(), listener, 12, Session::serve_one);
         near.send("in/1.edi", b"first").expect("put");
         let listed = near.receive().expect("listed").remove(0);
         let (_, mut body, told) = listed.into_parts();
@@ -697,7 +654,7 @@ mod tests {
         let near = node(&format!("http://{address}"));
         // A put; a list, a claim; a put again; the get refused, its
         // claim's delete; a list, a claim, a get, a delete, its claim's.
-        let far_end = serve(near.session(), listener, 11);
+        let far_end = serving(near.session(), listener, 11, Session::serve_one);
         near.send("in/1.edi", b"first").expect("put");
         let listed = near.receive().expect("listed").remove(0);
         near.send("in/1.edi", b"second").expect("written again");
@@ -718,10 +675,11 @@ mod tests {
     #[test]
     fn a_wrong_key_is_refused_with_azures_own_status_and_code() {
         let (listener, address) = socket::bind_tcp("127.0.0.1:0").expect("bind");
-        let far_end = serve(
+        let far_end = serving(
             node("http://x").admitting(admitting(KEY)).session(),
             listener,
             1,
+            Session::serve_one,
         );
         let failure = node(&format!("http://{address}"))
             .presenting(presenting("d3Jvbmc="))
@@ -745,10 +703,11 @@ mod tests {
         use xcore::settings::given;
         let drawn = Kept::drawn();
         let (listener, address) = socket::bind_tcp("127.0.0.1:0").expect("bind");
-        let far_end = serve(
+        let far_end = serving(
             node("http://x").admitting(admitting(&drawn)).session(),
             listener,
             1,
+            Session::serve_one,
         );
         let given = [given("account", "acct"), given("container", "orders")];
         let endpoint = format!("http://{address}");
@@ -807,24 +766,11 @@ mod tests {
         assert_eq!(pair.ceiling(), None);
     }
 
-    /// The System Tests' edge payloads, written here so the crate does not
-    /// depend on them.
-    fn edge_payloads() -> Vec<(&'static str, Vec<u8>)> {
-        vec![
-            ("empty", Vec::new()),
-            ("one byte", vec![0x2a]),
-            ("every byte", (0..=255).collect()),
-            ("nul run", vec![0; 512]),
-            ("high bytes", vec![0xff; 512]),
-            ("crlf storm", b"\r\n".repeat(400)),
-        ]
-    }
-
     #[test]
     fn the_loopback_returns_the_edge_payloads_whole() {
         let pair = AzureBlobTransport::loopback();
-        for (name, payload) in edge_payloads() {
-            assert!(pair.refuses(&payload).is_none(), "{name}");
+        for (name, payload) in transport::payload::edge_payloads() {
+            assert_matches!(pair.refuses(&payload), None, "{name}");
             let arrived = pair.round(&payload).expect(name);
             assert_eq!(arrived.bytes, payload, "{name}");
         }

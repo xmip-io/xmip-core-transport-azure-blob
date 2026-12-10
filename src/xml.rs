@@ -21,24 +21,22 @@ pub const BLOBS: Listing = Listing {
 /// under `prefix` in `container`.
 #[must_use]
 pub fn listing(container: &str, prefix: &str, blobs: &[(String, String)]) -> String {
-    let entries: Vec<String> = blobs
-        .iter()
-        .map(|(blob, tag)| {
-            format!(
-                "<Blob><Name>{}</Name><Properties><Etag>{}</Etag></Properties></Blob>",
-                escape(blob),
-                escape(tag)
-            )
-        })
-        .collect();
-    format!(
-        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
-         <EnumerationResults ContainerName=\"{}\"><Prefix>{}</Prefix>\
-         <Blobs>{}</Blobs><NextMarker /></EnumerationResults>",
-        escape(container),
-        escape(prefix),
-        entries.concat()
-    )
+    let mut out = String::from(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?><EnumerationResults ContainerName=\"",
+    );
+    out.push_str(&escape(container));
+    out.push_str("\"><Prefix>");
+    out.push_str(&escape(prefix));
+    out.push_str("</Prefix><Blobs>");
+    for (blob, tag) in blobs {
+        out.push_str("<Blob><Name>");
+        out.push_str(&escape(blob));
+        out.push_str("</Name><Properties><Etag>");
+        out.push_str(&escape(tag));
+        out.push_str("</Etag></Properties></Blob>");
+    }
+    out.push_str("</Blobs><NextMarker /></EnumerationResults>");
+    out
 }
 
 /// An `Error` naming `code`.

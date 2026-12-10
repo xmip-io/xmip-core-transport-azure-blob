@@ -8,7 +8,7 @@
 //! blob, the error with its code in the body and in `x-ms-error-code` —
 //! holding a get or a delete to the `If-Match` it carries and a put to its
 //! `If-None-Match: *`, as the service does. It checks no signature itself
-//! (`azure::signing::admitted`); until 2026-12-04 it verified one with
+//! (`azure::signing::refusing`); until 2026-12-04 it verified one with
 //! `azure::shared_key`. A Location that needs durability, leases or a
 //! second account talks to the service through [`crate::Client`].
 
@@ -20,6 +20,7 @@ use std::time::Duration;
 use transport::Taken;
 use transport::admit::Admit;
 use transport::error::Result;
+use transport::in_memory::Objects;
 
 use crate::{origin, xml};
 use codec::percent::decode;
@@ -44,12 +45,22 @@ pub enum Event {
 pub struct Session {
     /// What admits each request; every request where it is handed none.
     admit: Option<Arc<dyn Admit>>,
-    blobs: BTreeMap<String, Vec<u8>>,
-    /// Each blob's `Etag`: the count of writes this session had made when
-    /// it was written, so one written again is tagged anew.
-    tags: BTreeMap<String, u64>,
-    writes: u64,
+    /// The blobs, keyed `container/blob`, each stamped by the write that
+    /// made it — its `Etag` — so one written again is tagged anew.
+    objects: Objects,
     timeout: Option<Duration>,
+}
+
+/// What admits each request has nothing to show but that it is there.
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session")
+            .field("admitting", &self.admit.is_some())
+            .field("blobs", &self.objects.all().len())
+            .field("writes", &self.objects.writes())
+            .field("timeout", &self.timeout)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Session {
@@ -60,9 +71,7 @@ impl Session {
     pub fn new(admit: Option<Arc<dyn Admit>>) -> Self {
         Self {
             admit,
-            blobs: BTreeMap::new(),
-            tags: BTreeMap::new(),
-            writes: 0,
+            objects: Objects::default(),
             timeout: None,
         }
     }
@@ -77,8 +86,8 @@ impl Session {
     /// What is held now, keyed `container/blob`, stores and deletes
     /// included.
     #[must_use]
-    pub fn blobs(&self) -> &BTreeMap<String, Vec<u8>> {
-        &self.blobs
+    pub const fn blobs(&self) -> &BTreeMap<String, Vec<u8>> {
+        self.objects.all()
     }
 
     /// Accept one connection on `listener`, answer its one request, and say
@@ -87,19 +96,12 @@ impl Session {
     /// # Errors
     /// Where the connection could not be accepted, broke, or sent nothing.
     pub fn serve_one(&mut self, listener: &TcpListener) -> Result<Event> {
-        // A far end holds no Clock: its one request counts on the
-        // operating system's.
-        let clock = std::sync::Arc::new(xcore::SystemClock);
-        server::serve_one(listener, self.timeout, clock, |request| {
-            self.answer(request)
-        })
+        server::serve_one_at_far_end(listener, self.timeout, |request| self.answer(request))
     }
 
     fn answer(&mut self, request: &Request) -> (Event, Response) {
-        if let Some(admit) = &self.admit
-            && let Err(failure) = azure::signing::admitted(admit.as_ref(), request)
-        {
-            return refused(403, "AuthenticationFailed", &failure.message);
+        if let Some(why) = azure::signing::refusing(self.admit.as_deref(), request) {
+            return refused(403, "AuthenticationFailed", &why);
         }
         let path = decode(&request.path);
         let rest = path.trim_start_matches('/');
@@ -122,16 +124,15 @@ impl Session {
             .query_value("prefix")
             .unwrap_or_default()
             .to_string();
-        let under = format!("{container}/{prefix}");
         let listed: Vec<(String, String)> = self
-            .tags
-            .iter()
-            .filter(|(held, _)| held.starts_with(&under))
-            .map(|(held, written)| (held[container.len() + 1..].to_string(), etag(*written)))
+            .objects
+            .listed(container, &prefix)
+            .map(|(blob, _, written)| (blob.to_string(), etag(written)))
             .collect();
-        let response = Response::new(200)
-            .header("Content-Type", "application/xml")
-            .body(xml::listing(container, &prefix, &listed).as_bytes());
+        let response = Response {
+            body: xml::listing(container, &prefix, &listed).into_bytes(),
+            ..Response::new(200).header("Content-Type", "application/xml")
+        };
         (
             Event::Listed {
                 container: container.to_string(),
@@ -146,7 +147,7 @@ impl Session {
         if let Some(unmet) = self.unmet(&held, request) {
             return unmet;
         }
-        match self.blobs.get(&held) {
+        match self.objects.get(&held) {
             Some(bytes) => (
                 Event::Retrieved(origin(container, blob)),
                 Response::new(200)
@@ -163,12 +164,10 @@ impl Session {
         if let Some(unmet) = self.unmet(&held, request) {
             return unmet;
         }
-        self.writes += 1;
-        self.tags.insert(held.clone(), self.writes);
-        self.blobs.insert(held, request.body.clone());
+        let written = self.objects.write(held, request.body.clone());
         (
             Event::Stored(Taken::new(origin(container, blob), request.body.clone())),
-            Response::new(201).header("ETag", &format!("\"{}\"", etag(self.writes))),
+            Response::new(201).header("ETag", &format!("\"{}\"", etag(written))),
         )
     }
 
@@ -178,10 +177,10 @@ impl Session {
         if let Some(unmet) = self.unmet(&held, request) {
             return unmet;
         }
-        self.tags.remove(&held);
-        match self.blobs.remove(&held) {
-            Some(_) => (Event::Deleted(origin(container, blob)), Response::new(202)),
-            None => not_found(),
+        if self.objects.remove(&held) {
+            (Event::Deleted(origin(container, blob)), Response::new(202))
+        } else {
+            not_found()
         }
     }
 
@@ -193,11 +192,11 @@ impl Session {
     /// with it (Blob Storage error codes,
     /// <https://learn.microsoft.com/en-us/rest/api/storageservices/blob-service-error-codes>).
     fn unmet(&self, held: &str, request: &Request) -> Option<(Event, Response)> {
-        let written = self.tags.get(held);
+        let written = self.objects.stamp(held);
         if let Some(wanted) = request.header_value("If-Match") {
             return match written {
                 None => Some(not_found()),
-                Some(written) if wanted.trim_matches('"') != etag(*written) => Some(refused(
+                Some(written) if wanted.trim_matches('"') != etag(written) => Some(refused(
                     412,
                     "ConditionNotMet",
                     "The condition specified using HTTP conditional header(s) is not met.",
@@ -228,10 +227,12 @@ fn etag(written: u64) -> String {
 fn refused(status: u16, code: &str, message: &str) -> (Event, Response) {
     (
         Event::Refused(code.to_string()),
-        Response::new(status)
-            .header("Content-Type", "application/xml")
-            .header("x-ms-error-code", code)
-            .body(xml::error(code, message).as_bytes()),
+        Response {
+            body: xml::error(code, message).into_bytes(),
+            ..Response::new(status)
+                .header("Content-Type", "application/xml")
+                .header("x-ms-error-code", code)
+        },
     )
 }
 
