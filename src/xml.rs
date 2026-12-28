@@ -66,10 +66,9 @@ mod tests {
         assert_eq!(BLOBS.objects(&xml).expect("read"), held);
         assert_eq!(text(&xml, "Prefix").expect("read").as_deref(), Some("in/"));
         assert_eq!(texts(&xml, "Absent").expect("read"), [] as [String; 0]);
-        assert_eq!(
-            BLOBS.objects("<Blob><Name>unclosed").expect("read"),
-            [] as [(String, String); 0]
-        );
+        BLOBS
+            .objects("<Blob><Name>unclosed")
+            .expect_err("a listing cut short is not all there is");
         let untagged = BLOBS
             .objects("<Blob><Name>b</Name><Properties /></Blob>")
             .expect_err("no Etag");
