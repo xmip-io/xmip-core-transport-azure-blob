@@ -76,6 +76,16 @@ impl Session {
         }
     }
 
+    /// Hold these blobs, keyed `container/blob`.
+    #[must_use]
+    pub fn with_blobs(mut self, blobs: BTreeMap<String, Vec<u8>>) -> Self {
+        for (held, bytes) in blobs {
+            // Its tag is read back from the stamp a request asks after.
+            self.objects.write(held, bytes);
+        }
+        self
+    }
+
     /// Give up on a client that stops mid-request after `timeout`.
     #[must_use]
     pub const fn timing_out_after(mut self, timeout: Duration) -> Self {
@@ -124,13 +134,14 @@ impl Session {
             .query_value("prefix")
             .unwrap_or_default()
             .to_string();
-        let listed: Vec<(String, String)> = self
-            .objects
-            .listed(container, &prefix)
+        let after = request.query_value("marker");
+        let (page, next) = self.objects.page(container, &prefix, after);
+        let listed: Vec<(String, String)> = page
+            .into_iter()
             .map(|(blob, _, written)| (blob.to_string(), etag(written)))
             .collect();
         let response = Response {
-            body: xml::listing(container, &prefix, &listed).into_bytes(),
+            body: xml::listing(container, &prefix, &listed, next).into_bytes(),
             ..Response::new(200).header("Content-Type", "application/xml")
         };
         (

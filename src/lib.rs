@@ -256,6 +256,10 @@ impl Transport for AzureBlobTransport {
         )
     }
 
+    fn taking(&self) -> transport::Taking {
+        transport::Taking::Whole("a blob is got whole by its first read")
+    }
+
     /// One block blob, its name the prefix and the name the Message
     /// carries, else the Location's pattern's or its identifier
     /// ([`Naming::placed`]); the name a test or a tool gave, where it sent

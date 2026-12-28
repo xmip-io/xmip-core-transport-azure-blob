@@ -10,17 +10,26 @@ use transport::listed::Listing;
 
 /// How an `EnumerationResults` names a blob: each `<Blob>`'s name with the
 /// `Etag` in its `<Properties>`, the stamp that changes whenever it is
-/// written again; read by the capability's one listing scan.
+/// written again; an account with a hierarchical namespace lists its folders
+/// too, each saying so; read by the capability's one listing scan.
 pub const BLOBS: Listing = Listing {
     entry: "Blob",
     name: "Name",
     stamp: "Etag",
+    folder: Some(("ResourceType", "directory")),
+    next: "NextMarker",
 };
 
 /// An `EnumerationResults` naming `blobs` — each a name with its `Etag` —
-/// under `prefix` in `container`.
+/// under `prefix` in `container`, and where there are more, `next`, the
+/// marker they are asked by.
 #[must_use]
-pub fn listing(container: &str, prefix: &str, blobs: &[(String, String)]) -> String {
+pub fn listing(
+    container: &str,
+    prefix: &str,
+    blobs: &[(String, String)],
+    next: Option<&str>,
+) -> String {
     let mut out = String::from(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?><EnumerationResults ContainerName=\"",
     );
@@ -35,7 +44,9 @@ pub fn listing(container: &str, prefix: &str, blobs: &[(String, String)]) -> Str
         out.push_str(&escape(tag));
         out.push_str("</Etag></Properties></Blob>");
     }
-    out.push_str("</Blobs><NextMarker /></EnumerationResults>");
+    out.push_str("</Blobs><NextMarker>");
+    out.push_str(&escape(next.unwrap_or_default()));
+    out.push_str("</NextMarker></EnumerationResults>");
     out
 }
 
@@ -61,9 +72,11 @@ mod tests {
             ("in/a&b.edi".to_string(), "0x1".to_string()),
             ("in/<c>.edi".to_string(), "0x2".to_string()),
         ];
-        let xml = listing("orders", "in/", &held);
+        let xml = listing("orders", "in/", &held, Some("in/<c>.edi"));
         assert!(xml.contains("<Name>in/a&amp;b.edi</Name><Properties><Etag>0x1</Etag>"));
-        assert_eq!(BLOBS.objects(&xml).expect("read"), held);
+        let (blobs, next) = BLOBS.page(&xml).expect("read");
+        assert_eq!(blobs, held);
+        assert_eq!(next.as_deref(), Some("in/<c>.edi"));
         assert_eq!(text(&xml, "Prefix").expect("read").as_deref(), Some("in/"));
         assert_eq!(texts(&xml, "Absent").expect("read"), [] as [String; 0]);
         BLOBS
