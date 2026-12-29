@@ -53,7 +53,7 @@ fn a_message_far_larger_than_a_chunk_is_put_as_it_is_read_in_bounded_memory() {
         ("PUT", "/orders/in/large.edi")
     );
     assert_matches!(
-        drained.request.header_value("authorization"),
+        drained.request.header_value(codec::header::AUTHORIZATION),
         Some(_),
         "signed before its first byte"
     );

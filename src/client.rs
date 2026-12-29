@@ -172,7 +172,8 @@ impl Client {
     /// What the identity's presenter refuses, and where the endpoint
     /// refused or could not be reached.
     fn exchange_from(&self, request: Request, body: &dyn Body) -> Result<Response> {
-        let dated = azure::signing::dated(request.header("Host", &self.endpoint.authority()));
+        let dated =
+            azure::signing::dated(request.header(codec::header::HOST, &self.endpoint.authority()));
         let signed = self.signer.sign("", dated, body.length())?;
         self.connections
             .exchange_from(&self.endpoint, self.timeout, Offer::Http11, &signed, body)
@@ -216,7 +217,7 @@ fn path(container: &str, blob: &str) -> String {
 /// A Put Blob's head, its body a block blob written after it.
 fn block_blob(container: &str, blob: &str) -> Request {
     Request::new("PUT", path(container, blob))
-        .header("Content-Type", "application/octet-stream")
+        .header(codec::header::CONTENT_TYPE, codec::mime::OCTET_STREAM)
         .header("x-ms-blob-type", "BlockBlob")
 }
 
@@ -250,7 +251,7 @@ fn created(answer: Response) -> Result<Option<String>> {
         return Ok(None);
     }
     let stored = judge(answer)?;
-    let etag = stored.header_value("ETag").map(str::to_string);
+    let etag = stored.header_value(codec::header::ETAG).map(str::to_string);
     etag.map(Some)
         .ok_or_else(|| protocol_error("the Blob service stored a blob without saying its ETag"))
 }
@@ -379,7 +380,7 @@ mod tests {
                 "{failure}"
             );
         }
-        let stored = created(Response::new(201).header("ETag", "\"0x7\""));
+        let stored = created(Response::new(201).header(codec::header::ETAG, "\"0x7\""));
         assert_eq!(stored.expect("stored").as_deref(), Some("\"0x7\""));
         assert_matches!(created(Response::new(201)), Err(_), "stored, ETag unsaid");
         assert_eq!(

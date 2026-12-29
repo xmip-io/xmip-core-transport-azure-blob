@@ -751,7 +751,7 @@ mod tests {
             .send("b", b"")
             .expect_err("in no form");
         assert!(
-            !failure.retryable && failure.message.contains("Authorization"),
+            !failure.retryable && failure.message.contains(codec::header::AUTHORIZATION),
             "never sent unsigned: {failure}"
         );
         assert_eq!(

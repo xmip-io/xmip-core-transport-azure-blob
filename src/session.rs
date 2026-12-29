@@ -142,7 +142,7 @@ impl Session {
             .collect();
         let response = Response {
             body: xml::listing(container, &prefix, &listed, next).into_bytes(),
-            ..Response::new(200).header("Content-Type", "application/xml")
+            ..Response::new(200).header(codec::header::CONTENT_TYPE, codec::mime::XML)
         };
         (
             Event::Listed {
@@ -162,7 +162,7 @@ impl Session {
             Some(bytes) => (
                 Event::Retrieved(origin(container, blob)),
                 Response::new(200)
-                    .header("Content-Type", "application/octet-stream")
+                    .header(codec::header::CONTENT_TYPE, codec::mime::OCTET_STREAM)
                     .header("x-ms-blob-type", "BlockBlob")
                     .body(bytes),
             ),
@@ -178,7 +178,7 @@ impl Session {
         let written = self.objects.write(held, request.body.clone());
         (
             Event::Stored(Taken::new(origin(container, blob), request.body.clone())),
-            Response::new(201).header("ETag", &format!("\"{}\"", etag(written))),
+            Response::new(201).header(codec::header::ETAG, &format!("\"{}\"", etag(written))),
         )
     }
 
@@ -241,7 +241,7 @@ fn refused(status: u16, code: &str, message: &str) -> (Event, Response) {
         Response {
             body: xml::error(code, message).into_bytes(),
             ..Response::new(status)
-                .header("Content-Type", "application/xml")
+                .header(codec::header::CONTENT_TYPE, codec::mime::XML)
                 .header("x-ms-error-code", code)
         },
     )
@@ -264,8 +264,8 @@ mod tests {
     /// `request` as the stand-in signs it with `key`.
     fn signed_with(request: Request, key: &str) -> Request {
         request
-            .header("Host", "blob.local")
-            .header("Authorization", &format!("SharedKey {key}"))
+            .header(codec::header::HOST, "blob.local")
+            .header(codec::header::AUTHORIZATION, &format!("SharedKey {key}"))
     }
 
     fn signed(request: Request) -> Request {
@@ -288,10 +288,10 @@ mod tests {
             event,
             Event::Stored(Taken::new("azure-blob://c/b", b"x".to_vec()))
         );
-        assert_eq!(response.header_value("ETag"), Some("\"0x1\""));
+        assert_eq!(response.header_value(codec::header::ETAG), Some("\"0x1\""));
         let (_, response) = session.answer(&signed(Request::new("PUT", "/c/b").body(b"x")));
         assert_eq!(
-            response.header_value("ETag"),
+            response.header_value(codec::header::ETAG),
             Some("\"0x2\""),
             "written again"
         );
@@ -318,7 +318,7 @@ mod tests {
         let (event, response) = session.answer(&other);
         assert_eq!(event, Event::Refused("AuthenticationFailed".to_string()));
         assert_eq!(response.status, 403);
-        let unsigned = Request::new("GET", "/c/b").header("Host", "blob.local");
+        let unsigned = Request::new("GET", "/c/b").header(codec::header::HOST, "blob.local");
         let (event, response) = session.answer(&unsigned);
         assert_eq!(event, Event::Refused("AuthenticationFailed".to_string()));
         assert!(
