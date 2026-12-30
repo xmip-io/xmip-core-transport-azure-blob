@@ -66,10 +66,11 @@ impl Client {
         })
     }
 
-    /// Give up on an endpoint that stops answering after `timeout`.
+    /// Give up on an endpoint that stops answering after `timeout`; wait
+    /// as long as the connection does where it is `None`.
     #[must_use]
-    pub const fn timing_out_after(mut self, timeout: Duration) -> Self {
-        self.timeout = Some(timeout);
+    pub const fn timing_out_after(mut self, timeout: Option<Duration>) -> Self {
+        self.timeout = timeout;
         self
     }
 
@@ -264,11 +265,7 @@ fn coded(answer: &Response, status: u16, code: &str) -> bool {
 
 /// The code the service put in an error's body; empty where there is none.
 fn error_code(answer: &Response) -> String {
-    answer
-        .text()
-        .ok()
-        .and_then(|xml| codec::xml::text(xml, "Code").ok().flatten())
-        .unwrap_or_default()
+    status::element(answer, "Code")
 }
 
 /// A 2xx answer as it is; anything else as a failure naming the status and
@@ -283,10 +280,10 @@ fn judge(response: Response) -> Result<Response> {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use transport::in_memory::PAGE;
+    use transport::in_memory::{Event, PAGE};
 
     use super::*;
-    use crate::session::{Event, Session};
+    use crate::session::Session;
     use azure::signing::SHARED_KEY;
     use std::assert_matches;
     use transport::secured::Kept;
@@ -306,11 +303,11 @@ mod tests {
         let (listener, address) = socket::bind_tcp("127.0.0.1:0").expect("bind");
         let (presenting, key) = presenting();
         let admit = http::fixture::admitting(SHARED_KEY[0], "acct", &key);
-        let session = Session::new(Some(admit)).timing_out_after(Duration::from_secs(2));
+        let session = Session::new(Some(admit)).timing_out_after(Some(Duration::from_secs(2)));
         let far_end = http::fixture::serving(session, listener, 8, Session::serve_one);
         let client = Client::new(&format!("http://{address}"), "acct", Some(presenting))
             .expect("endpoint")
-            .timing_out_after(Duration::from_secs(2));
+            .timing_out_after(Some(Duration::from_secs(2)));
         client
             .put("orders", "in/a b.edi", &Outgoing::held(b"UNA"))
             .expect("put");
@@ -352,7 +349,7 @@ mod tests {
         let far_end = http::fixture::serving(session, listener, 2, Session::serve_one);
         let client = Client::new(&format!("http://{address}"), "acct", None)
             .expect("endpoint")
-            .timing_out_after(Duration::from_secs(2));
+            .timing_out_after(Some(Duration::from_secs(2)));
         let listed = client.list("orders", "in/").expect("listed");
         assert!(listed.into_iter().map(|(name, _)| name).eq(names()));
         far_end.join().expect("thread");

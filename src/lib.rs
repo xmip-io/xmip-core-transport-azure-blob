@@ -92,11 +92,13 @@ use http::endpoint::Connections;
 #[cfg(feature = "default")]
 use net::Target;
 #[cfg(feature = "default")]
-pub use session::{Event, Session};
+pub use session::Session;
 #[cfg(feature = "default")]
 use transport::admit::Admit;
 #[cfg(feature = "default")]
 use transport::error::Result;
+#[cfg(feature = "default")]
+pub use transport::in_memory::Event;
 #[cfg(feature = "default")]
 use transport::{Arrived, Configured, Directions, ResourceClaim, Transport};
 #[cfg(feature = "default")]
@@ -193,11 +195,9 @@ impl AzureBlobTransport {
     /// Where the endpoint is not an HTTP URL.
     pub fn client(&self) -> Result<Client> {
         let client = Client::new(&self.endpoint, &self.account, self.presenting.clone())?;
-        let client = client.sharing(self.connections.clone());
-        Ok(match self.timeout {
-            Some(timeout) => client.timing_out_after(timeout),
-            None => client,
-        })
+        Ok(client
+            .sharing(self.connections.clone())
+            .timing_out_after(self.timeout))
     }
 
     /// A far end admitting through what this transport was handed
@@ -205,11 +205,7 @@ impl AzureBlobTransport {
     /// loopback.
     #[must_use]
     pub fn session(&self) -> Session {
-        let session = Session::new(self.admit.clone());
-        match self.timeout {
-            Some(timeout) => session.timing_out_after(timeout),
-            None => session,
-        }
+        Session::new(self.admit.clone()).timing_out_after(self.timeout)
     }
 
     /// Where a target names the container and blob itself —

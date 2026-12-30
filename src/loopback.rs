@@ -1,13 +1,12 @@
 //! The transport as its own far end (ADR-0051): the session stands at the
 //! endpoint's authority as the Blob service and takes the one put.
 
-use net::Endpoint;
 use transport::error::Result;
-use transport::listening::{self, Served};
+use transport::in_memory;
 use transport::loopback::{FarEnd, LOOPBACK_TIMEOUT, Loopback};
-use transport::{ArrivalIdentity, Configured, Transport, socket};
+use transport::{ArrivalIdentity, Configured, Transport};
 
-use crate::{AzureBlobTransport, Event};
+use crate::AzureBlobTransport;
 
 /// What the loopback pair agrees on: one account, one container, one blob
 /// put there.
@@ -39,14 +38,7 @@ impl Loopback for AzureBlobTransport {
     /// until one stored.
     fn far_end(&self) -> Result<Box<dyn FarEnd>> {
         let mut session = self.session();
-        let bound = socket::bind_tcp(&Endpoint::parse(&self.endpoint)?.address())?;
-        Ok(listening::serving_until_taken(bound, move |listener| {
-            Ok(match session.serve_one(listener)? {
-                Event::Stored(arrived) => Served::Taken(arrived),
-                Event::Refused(code) => Served::Refused(code),
-                _ => Served::Next,
-            })
-        }))
+        in_memory::storing(&self.endpoint, move |listener| session.serve_one(listener))
     }
 
     /// Put the payload as one block blob, from a fresh near end signing as

@@ -20,27 +20,12 @@ use std::time::Duration;
 use transport::Taken;
 use transport::admit::Admit;
 use transport::error::Result;
-use transport::in_memory::Objects;
+use transport::in_memory::{Event, Objects};
 
 use crate::{origin, xml};
 use codec::percent::decode;
 use http::server;
 use net::http::{Request, Response};
-
-/// What the client did, as [`Session::serve_one`] reports it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Event {
-    /// The client listed `prefix` in `container`.
-    Listed { container: String, prefix: String },
-    /// The client fetched this blob.
-    Retrieved(String),
-    /// The client stored a blob; here is the Stream.
-    Stored(Taken),
-    /// The client deleted this blob.
-    Deleted(String),
-    /// The client was answered with this error code.
-    Refused(String),
-}
 
 pub struct Session {
     /// What admits each request; every request where it is handed none.
@@ -86,10 +71,11 @@ impl Session {
         self
     }
 
-    /// Give up on a client that stops mid-request after `timeout`.
+    /// Give up on a client that stops mid-request after `timeout`; wait
+    /// as long as the connection does where it is `None`.
     #[must_use]
-    pub const fn timing_out_after(mut self, timeout: Duration) -> Self {
-        self.timeout = Some(timeout);
+    pub const fn timing_out_after(mut self, timeout: Option<Duration>) -> Self {
+        self.timeout = timeout;
         self
     }
 
@@ -146,7 +132,7 @@ impl Session {
         };
         (
             Event::Listed {
-                container: container.to_string(),
+                bucket: container.to_string(),
                 prefix,
             },
             response,
