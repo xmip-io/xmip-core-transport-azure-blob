@@ -19,7 +19,7 @@
 //! Shared Key signs both headers.
 //!
 //! Each request is signed by the identity the Location presents, its
-//! presenter Shared Key's module (xmip-core-authenticate-azure-shared-key,
+//! presenter Shared Key's module (xmip-core-identity-azure-shared-key,
 //! handed in by the build), through `http::signed`: dated and naming its
 //! version (`azure::signing::dated`), then signed under no scope. Until
 //! 2026-12-04 the signer was `azure::shared_key`, both sides.

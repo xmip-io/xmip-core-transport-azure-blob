@@ -42,7 +42,7 @@
 //!
 //! **Each request is signed by the identity the Location presents**
 //! (`Configured::FRAMES`, `Configured::OWN`; ADR-0019 clause 3): its
-//! presenter is Shared Key's module, xmip-core-authenticate-azure-shared-key,
+//! presenter is Shared Key's module, xmip-core-identity-azure-shared-key,
 //! handed in by the build and reached through `http::signed`, the account
 //! key read as each request is made. The far end ([`Session`]) admits each
 //! request through the `transport::admit::Admit` it is handed
