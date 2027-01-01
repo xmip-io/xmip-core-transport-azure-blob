@@ -28,7 +28,7 @@ use std::borrow::Cow;
 use std::time::Duration;
 
 use transport::error::{Result, protocol_error};
-use transport::listed::{AsListed, Buckets, Object, followed};
+use transport::listed::{AsListed, Buckets, Entry, followed};
 use transport::{Outgoing, Presenting};
 
 use codec::percent::encode;
@@ -89,7 +89,7 @@ impl Client {
     /// # Errors
     /// Where the endpoint refused, could not be reached, or did not answer
     /// with a listing naming each blob's `Etag`.
-    pub fn list(&self, container: &str, prefix: &str) -> Result<Vec<Object>> {
+    pub fn list(&self, container: &str, prefix: &str) -> Result<Vec<Entry>> {
         followed(|marker| {
             let mut request = Request::new("GET", format!("/{}", encode(container, false)))
                 .query("restype", "container")
@@ -186,7 +186,7 @@ impl Client {
 /// claim's put are [`Client::list`], [`Client::delete_as_listed`] and
 /// [`Client::put_new`], which the archive calls too.
 impl Buckets for Client {
-    fn list(&self, container: &str, prefix: &str) -> Result<Vec<Object>> {
+    fn list(&self, container: &str, prefix: &str) -> Result<Vec<Entry>> {
         Self::list(self, container, prefix)
     }
 
@@ -284,6 +284,7 @@ mod tests {
 
     use super::*;
     use crate::session::Session;
+    use crate::xml::WRITTEN;
     use azure::signing::SHARED_KEY;
     use std::assert_matches;
     use transport::secured::Kept;
@@ -317,7 +318,11 @@ mod tests {
         assert_eq!(there, None, "one is there");
         assert_eq!(
             client.list("orders", "in/").expect("list"),
-            vec![("in/a b.edi".to_string(), "0x1".to_string())],
+            vec![Entry::new(
+                "in/a b.edi".to_string(),
+                "0x1".to_string(),
+                Some(WRITTEN)
+            )],
             "the first blob written"
         );
         let got = Buckets::get(&client, "orders", "in/a b.edi", "0x1");
@@ -351,7 +356,7 @@ mod tests {
             .expect("endpoint")
             .timing_out_after(Some(Duration::from_secs(2)));
         let listed = client.list("orders", "in/").expect("listed");
-        assert!(listed.into_iter().map(|(name, _)| name).eq(names()));
+        assert!(listed.into_iter().map(|entry| entry.name).eq(names()));
         far_end.join().expect("thread");
     }
 

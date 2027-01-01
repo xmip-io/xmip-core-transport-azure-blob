@@ -16,9 +16,14 @@ pub const BLOBS: Listing = Listing {
     entry: "Blob",
     name: "Name",
     stamp: "Etag",
+    modified: "Last-Modified",
     folder: Some(("ResourceType", "directory")),
     next: "NextMarker",
 };
+
+/// When every blob the service's side here holds was written, as the service
+/// writes a moment: it keeps no time of its own.
+pub const WRITTEN: &str = "Sun, 04 Oct 2026 08:00:00 GMT";
 
 /// An `EnumerationResults` naming `blobs` — each a name with its `Etag` —
 /// under `prefix` in `container`, and where there are more, `next`, the
@@ -42,7 +47,9 @@ pub fn listing(
         out.push_str(&escape(blob));
         out.push_str("</Name><Properties><Etag>");
         out.push_str(&escape(tag));
-        out.push_str("</Etag></Properties></Blob>");
+        out.push_str("</Etag><Last-Modified>");
+        out.push_str(WRITTEN);
+        out.push_str("</Last-Modified></Properties></Blob>");
     }
     out.push_str("</Blobs><NextMarker>");
     out.push_str(&escape(next.unwrap_or_default()));
@@ -75,6 +82,9 @@ mod tests {
         let xml = listing("orders", "in/", &held, Some("in/<c>.edi"));
         assert!(xml.contains("<Name>in/a&amp;b.edi</Name><Properties><Etag>0x1</Etag>"));
         let (blobs, next) = BLOBS.page(&xml).expect("read");
+        let held: Vec<_> = (held.into_iter())
+            .map(|(name, stamp)| transport::listed::Entry::new(name, stamp, Some(WRITTEN)))
+            .collect();
         assert_eq!(blobs, held);
         assert_eq!(next.as_deref(), Some("in/<c>.edi"));
         assert_eq!(text(&xml, "Prefix").expect("read").as_deref(), Some("in/"));

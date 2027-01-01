@@ -285,7 +285,14 @@ mod tests {
         let listed = xml::BLOBS
             .objects(response.text().expect("text"))
             .expect("read");
-        assert_eq!(listed, [("b".to_string(), "0x2".to_string())]);
+        assert_eq!(
+            listed,
+            [transport::listed::Entry::new(
+                "b".to_string(),
+                "0x2".to_string(),
+                Some(xml::WRITTEN)
+            )]
+        );
         let (_, response) = session.answer(&signed(listing("z")));
         assert!(!response.text().expect("text").contains("<Name>"));
         let (event, response) = session.answer(&signed(Request::new("DELETE", "/c/b")));
